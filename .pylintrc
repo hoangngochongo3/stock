@@ -1,0 +1,31 @@
+[MASTER]
+ignore=venv,.venv,build,dist,models,logs,data_cache
+jobs=0
+suggestion-mode=yes
+
+[MESSAGES CONTROL]
+disable=
+    C0111,  # missing-docstring
+    C0103,  # invalid-name
+    R0903,  # too-few-public-methods
+    R0913,  # too-many-arguments
+
+[FORMAT]
+max-line-length=100
+indent-string='    '
+
+[BASIC]
+good-names=i,j,k,ex,Run,_,df,X,y,bb
+
+[DESIGN]
+max-args=7
+max-locals=15
+max-returns=6
+max-branches=12
+max-statements=50
+max-parents=7
+max-attributes=10
+min-public-methods=1
+
+[TYPECHECK]
+ignored-modules=yfinance,pandas_ta,sklearn

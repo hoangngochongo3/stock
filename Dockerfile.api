@@ -1,0 +1,29 @@
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# System dependencies for scientific Python stack (pandas, numpy, etc.)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Python dependencies (API-only, minimal set)
+COPY requirements-api.txt .
+RUN pip install --no-cache-dir -r requirements-api.txt
+
+# Copy application code and config only (no tests/dev tooling)
+COPY src ./src
+COPY config ./config
+
+# Default config path for the API (can be overridden at runtime)
+ENV STOCK_ANALYSIS_CONFIG=/app/config/config.yaml
+
+# Factors API listens on port 8000 by default
+EXPOSE 8000
+
+# Use the existing PROD entrypoint for the Factors API
+CMD ["python", "-m", "src.api.run"]
+

@@ -1,0 +1,22 @@
+#
+# Minimal dependencies for the Factors API (no ML model, no NLP, no DB clients).
+#
+
+# Core data stack used by factor scoring and volatility analysis
+pandas>=2.0.0
+numpy>=1.24.0
+yfinance>=0.2.28
+pandas-ta-classic>=0.3.59
+vnstock>=0.2.0
+
+# Configuration
+PyYAML>=6.0
+
+# HTTP client / retries (used by data fetchers, etc.)
+requests>=2.31.0
+tenacity>=8.2.0
+
+# API server
+fastapi>=0.109.0
+uvicorn[standard]>=0.27.0
+

@@ -1,0 +1,93 @@
+# Stock Analysis Configuration
+app:
+  name: "Stock Analysis"
+  version: "1.0.0"
+
+# Default model parameters
+model:
+  n_estimators: 100
+  random_state: 42
+  top_features: 10
+
+# Default analysis parameters
+analysis:
+  default_ticker: "TCB.VN"
+  start_date: "2023-01-01"
+  target_pct: 0.02  # 3% price increase threshold
+  # Default tickers for volatility analysis (Biên độ biến động giá)
+  volatility_tickers:
+    - "ACB.VN"
+    - "BID.VN"
+    - "CTG.VN"
+    - "HDB.VN"
+    - "HPG.VN"
+    - "LPB.VN"
+    - "MBB.VN"
+    - "SHB.VN"
+    - "SSI.VN"
+    - "STB.VN"
+    - "TCB.VN"
+    - "VND.VN"
+    - "TPB.VN"
+    - "VCB.VN"
+    - "VIB.VN"
+    - "VHC.VN"
+    - "GMD.VN"
+    - "HAH.VN"
+    - "VPB.VN"
+    - "HCM.VN"
+
+# Feature engineering parameters
+features:
+  sma_short: 20
+  sma_long: 50
+  rsi_length: 14
+  rsi_oversold: 30
+  bb_length: 20
+  vol_spike_threshold: 1.5
+  vol_low_threshold: 0.7
+
+# Paths
+paths:
+  models_dir: "models"
+  logs_dir: "logs"
+  data_cache_dir: "data_cache"
+
+# Database Configuration (TimescaleDB / PostgreSQL)
+database:
+  host: "localhost"
+  port: 5432
+  name: "stock_analysis"
+  user: "postgres"
+  password: "password"  # Should be set via environment variable in production
+  use_timescaledb: true
+
+# Data Collection Pipeline
+pipeline:
+  update_frequency:
+    news: 6          # hours
+    macro: 24        # hours
+    fundamentals: 168 # hours (weekly)
+  batch_size: 100
+  retry_attempts: 3
+  retry_backoff: 2   # multiplier
+  api_keys:
+    newsapi: "YOUR_NEWSAPI_KEY_HERE"
+
+# Social Media Configuration
+social_media:
+  reddit:
+    client_id: "YOUR_REDDIT_CLIENT_ID"
+    client_secret: "YOUR_REDDIT_CLIENT_SECRET"
+    user_agent: "stock-analysis-v1"
+    subreddits: ["stocks", "investing", "wallstreetbets"]
+  stocktwits:
+    api_key: "YOUR_STOCKTWITS_API_KEY" # Often optional for public streams
+  twitter:
+    bearer_token: "YOUR_TWITTER_BEARER_TOKEN"
+
+# Logging
+logging:
+  level: "INFO"
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+  file: "logs/stock_analysis.log"
