@@ -29,10 +29,26 @@ from src.features.volatility_analysis import VolatilityAnalyzer
 from src.features.volume_analysis import VolumeAnalyzer
 from src.models.model_trainer import ModelTrainer
 from src.predictor.predictor import StockPredictor
+from src.ui.column_help import column_config_for
+from src.ui.intro import render_intro_page
 
 CACHE_TTL_SECONDS = 3600  # market data is daily; refresh at most once an hour
 MAX_TRAIN_TICKERS = 20
 SESSION_MODEL_KEY = "session_model"
+PAGE_KEY = "page"
+
+PAGES = {
+    "intro": "Giới thiệu",
+    "train": "Huấn luyện mô hình (Train)",
+    "predict": "Dự đoán (Prediction)",
+    "factor": "Xếp hạng kỹ thuật (Factor ranking)",
+    "volatility": "Biến động giá (Volatility)",
+    "volume": "Khối lượng (Volume)",
+    "howto": "Hướng dẫn thao tác",
+}
+
+HELP_TICKERS = "Mã cổ phiếu sàn Việt Nam, có đuôi .VN (ví dụ ACB.VN)."
+HELP_START_DATE = "Lấy dữ liệu từ ngày này đến nay, định dạng năm-tháng-ngày."
 
 st.set_page_config(page_title="Stock Analysis", layout="wide")
 
@@ -69,6 +85,16 @@ class CachedDataFetcher(DataFetcher):
 def load_model_file(model_path: str, mtime: float):
     """Load a model file; ``mtime`` is part of the key so a changed file reloads."""
     return ModelTrainer.load_model(Path(model_path))
+
+
+def go_to(page_label: str) -> None:
+    """Button callback: switch the sidebar menu to another page."""
+    st.session_state[PAGE_KEY] = page_label
+
+
+def show_table(df: pd.DataFrame) -> None:
+    """st.dataframe with a Vietnamese explanation on each known column header."""
+    st.dataframe(df, column_config=column_config_for(df))
 
 
 def build_feature_engineer(
@@ -186,14 +212,16 @@ def extract_recommendation(combined: str) -> str:
 
 
 def render_prediction_page(settings: Settings):
-    st.header("ML Prediction")
+    st.header(PAGES["predict"])
+    st.caption("Xác suất phiên giao dịch kế tiếp là ngày tăng/giảm mạnh, theo mô hình máy học.")
 
     active = get_active_model(settings)
     if active is None:
         st.info(
-            "Chưa có mô hình để dự đoán. Hãy vào trang **Train** để train một mô hình "
+            "Chưa có mô hình để dự đoán. Hãy vào trang **Huấn luyện mô hình** để huấn luyện "
             "trước; mô hình đó sẽ được dùng ngay trong phiên này."
         )
+        st.button(f"Mở trang {PAGES['train']} →", on_click=go_to, args=(PAGES["train"],))
         return
 
     meta = active["metadata"]
@@ -201,17 +229,23 @@ def render_prediction_page(settings: Settings):
     target_pct = meta.get("target_pct", settings.analysis.target_pct)
     feature_set = meta.get("feature_set", "full")
 
-    with st.expander("Mô hình đang dùng", expanded=True):
+    with st.expander("Mô hình đang dùng (hướng, ngưỡng và bộ đặc trưng lấy theo lúc huấn luyện)", expanded=True):
         render_model_info(active)
 
     defaults = settings.analysis.volatility_tickers or [settings.analysis.default_ticker]
     options = list(dict.fromkeys(defaults + model_tickers(meta)))
-    tickers = st.multiselect("Tickers", options, default=options[:3])
-    include_vol_output = st.checkbox("Show volatility analysis", value=True)
+    tickers = st.multiselect(
+        "Mã cổ phiếu cần dự đoán", options, default=options[:3],
+        help=HELP_TICKERS + " Có thể chọn cả mã không có trong lúc huấn luyện.",
+    )
+    include_vol_output = st.checkbox(
+        "Hiện phân tích biến động và rủi ro", value=True,
+        help="Bật để có thêm mức rủi ro, phong cách đầu tư gợi ý và nhận định tổng hợp. Tắt để chỉ xem ML_Score.",
+    )
 
-    if st.button("Run prediction", type="primary"):
+    if st.button("Chạy dự đoán", type="primary"):
         if not tickers:
-            st.error("Select at least one ticker")
+            st.error("Hãy chọn ít nhất một mã.")
             return
 
         model, feature_columns = active["model"], active["feature_columns"]
@@ -266,22 +300,25 @@ def render_prediction_page(settings: Settings):
             if len(results) > 1 or not include_vol_output:
                 df = pd.DataFrame(results).sort_values("ML_Score", ascending=False).reset_index(drop=True)
                 df.insert(0, "Rank", range(1, len(df) + 1))
-                st.dataframe(df)
+                show_table(df)
         except Exception as exc:  # noqa: BLE001
-            st.error(f"Prediction failed: {exc}")
+            st.error(f"Dự đoán thất bại: {exc}")
 
 
 def render_single_prediction(result, direction: str, target_pct: float) -> None:
     st.subheader(f"{result.ticker}: phiên kế tiếp sau {result.last_date.strftime('%d/%m/%Y')}")
     col1, col2, col3 = st.columns(3)
-    col1.metric("ML Score", f"{result.ml_probability:.3f}")
-    col2.metric("Signal", result.ml_signal)
-    col3.metric("Target direction", direction)
-    st.markdown("**Investment suggestion**")
+    col1.metric("ML Score", f"{result.ml_probability:.3f}",
+                help="Xác suất (0–1) phiên kế tiếp là ngày mạnh theo mô hình. 0.10 = 10%.")
+    col2.metric("Tín hiệu", result.ml_signal,
+                help="HIGH nếu ML Score > 0.6, NEUTRAL nếu 0.4–0.6, LOW nếu < 0.4.")
+    col3.metric("Hướng dự đoán", direction,
+                help="increase = tìm ngày tăng mạnh, decrease = tìm ngày giảm mạnh.")
+    st.markdown("**Nhận định tổng hợp** (sinh tự động theo quy tắc)")
     for part in result.combined_suggestion.split(" | "):
         st.write(f"- {part}")
-    with st.expander("Full details (ML, Volatility, Risk)", expanded=False):
-        st.markdown("**ML details**")
+    with st.expander("Chi tiết (ML, biến động, rủi ro)", expanded=False):
+        st.markdown("**ML**")
         st.write(
             "\n".join(
                 [
@@ -291,100 +328,119 @@ def render_single_prediction(result, direction: str, target_pct: float) -> None:
                 ]
             )
         )
-        st.markdown("**Volatility analysis**")
-        st.dataframe(pd.DataFrame([result.volatility_summary]).T.rename(columns={0: "Value"}))
-        st.markdown("**Risk assessment**")
-        st.dataframe(pd.DataFrame([result.risk_assessment]).T.rename(columns={0: "Value"}))
+        st.markdown("**Biến động** (avg_range = biên độ % mỗi phiên, volatility_ratio = hôm nay so với trung bình 20 phiên)")
+        st.dataframe(pd.DataFrame([result.volatility_summary]).T.rename(columns={0: "Giá trị"}))
+        st.markdown("**Rủi ro** (expected_daily_move / weekly_move = mức giá dao động dự kiến trong một phiên / một tuần, tính bằng đồng)")
+        st.dataframe(pd.DataFrame([result.risk_assessment]).T.rename(columns={0: "Giá trị"}))
 
 
 def render_factor_page(settings: Settings):
-    st.header("Factor Ranking (no ML)")
+    st.header(PAGES["factor"])
+    st.caption("Chấm điểm các mã theo 7–8 tiêu chí kỹ thuật, không dùng máy học. Rê chuột vào tên cột để xem giải thích.")
     defaults = settings.analysis.volatility_tickers or [settings.analysis.default_ticker]
-    tickers = st.multiselect("Tickers", defaults, default=defaults[:5])
-    if st.button("Run factor ranking", type="primary"):
+    tickers = st.multiselect("Mã cổ phiếu", defaults, default=defaults[:5], help=HELP_TICKERS)
+    if st.button("Chạy xếp hạng", type="primary"):
         if not tickers:
-            st.error("Select at least one ticker")
+            st.error("Hãy chọn ít nhất một mã.")
             return
         try:
             result = cached_factor_ranking(tickers, _settings=settings)
             df = pd.DataFrame(result.get("rankings", []))
             if df.empty:
-                st.warning("No rankings returned")
+                st.warning("Không có kết quả xếp hạng (có thể do không lấy được dữ liệu).")
                 return
             df = df.sort_values("rank").reset_index(drop=True)
-            st.write(f"Run date: {result.get('run_date')} | VN30 1d %: {result.get('index_return_pct')}")
-            st.dataframe(df)
+            vn30 = result.get("index_return_pct")
+            vn30_text = "không có dữ liệu" if vn30 is None else f"{vn30:+.2f}%"
+            st.write(f"Ngày chạy: {result.get('run_date')} | VN30 phiên gần nhất: {vn30_text}")
+            show_table(df)
         except Exception as exc:  # noqa: BLE001
-            st.error(f"Factor ranking failed: {exc}")
+            st.error(f"Xếp hạng thất bại: {exc}")
 
 
 def render_volatility_page(settings: Settings):
-    st.header("Volatility Analysis")
+    st.header(PAGES["volatility"])
+    st.caption("Mỗi mã thường dao động bao nhiêu % trong một phiên, theo tháng và theo năm.")
     defaults = settings.analysis.volatility_tickers or [settings.analysis.default_ticker]
-    tickers = st.multiselect("Tickers", defaults, default=defaults[:5])
-    start_date = st.text_input("Start date (YYYY-MM-DD)", value=settings.analysis.start_date)
-    if st.button("Analyze volatility", type="primary"):
+    tickers = st.multiselect("Mã cổ phiếu", defaults, default=defaults[:5], help=HELP_TICKERS)
+    start_date = st.text_input("Từ ngày (YYYY-MM-DD)", value=settings.analysis.start_date, help=HELP_START_DATE)
+    if st.button("Phân tích biến động", type="primary"):
         if not tickers:
-            st.error("Select at least one ticker")
+            st.error("Hãy chọn ít nhất một mã.")
             return
         try:
             res = cached_volatility(tickers, start_date, _settings=settings)
             monthly = res.get("monthly")
             yearly = res.get("yearly")
             if monthly is not None:
-                st.subheader("Monthly volatility")
-                st.dataframe(monthly)
+                st.subheader("Biên độ trung bình theo tháng")
+                show_table(monthly)
             if yearly is not None:
-                st.subheader("Yearly volatility")
-                st.dataframe(yearly)
+                st.subheader("Biên độ trung bình theo năm")
+                show_table(yearly)
         except Exception as exc:  # noqa: BLE001
-            st.error(f"Volatility analysis failed: {exc}")
+            st.error(f"Phân tích biến động thất bại: {exc}")
 
 
 def render_volume_page(settings: Settings):
-    st.header("Volume Analysis")
+    st.header(PAGES["volume"])
+    st.caption("Dòng tiền gần đây: khối lượng so với bình thường, phiên đột biến, xu hướng tích lũy hay phân phối.")
     defaults = settings.analysis.volatility_tickers or [settings.analysis.default_ticker]
-    tickers = st.multiselect("Tickers", defaults, default=defaults[:5])
-    start_date = st.text_input("Start date (YYYY-MM-DD)", value=settings.analysis.start_date)
-    days = st.slider("Days", min_value=20, max_value=180, value=60, step=5)
-    if st.button("Analyze volume", type="primary"):
+    tickers = st.multiselect("Mã cổ phiếu", defaults, default=defaults[:5], help=HELP_TICKERS)
+    start_date = st.text_input("Từ ngày (YYYY-MM-DD)", value=settings.analysis.start_date, help=HELP_START_DATE)
+    days = st.slider("Số phiên gần nhất", min_value=20, max_value=180, value=60, step=5,
+                     help="Bảng chi tiết hiển thị bao nhiêu phiên gần đây.")
+    if st.button("Phân tích khối lượng", type="primary"):
         if not tickers:
-            st.error("Select at least one ticker")
+            st.error("Hãy chọn ít nhất một mã.")
             return
         try:
             res = cached_volume(tickers, start_date, days, _settings=settings)
             daily = res.get("daily")
             summary = res.get("summary")
             if summary is not None:
-                st.subheader("Latest summary")
-                st.dataframe(summary)
+                st.subheader("Tóm tắt mới nhất")
+                show_table(summary)
             if daily is not None:
-                st.subheader("Daily detail")
-                st.dataframe(daily)
+                st.subheader("Chi tiết theo ngày")
+                show_table(daily)
         except Exception as exc:  # noqa: BLE001
-            st.error(f"Volume analysis failed: {exc}")
+            st.error(f"Phân tích khối lượng thất bại: {exc}")
 
 
 def render_train_page(settings: Settings):
-    st.header("Train Models")
+    st.header(PAGES["train"])
     st.caption(
-        f"Mô hình train ở đây chỉ dùng trong phiên của bạn (tải lại trang là mất). "
-        f"Tối đa {MAX_TRAIN_TICKERS} mã mỗi lần, mỗi lúc chỉ một lượt train trên toàn app."
+        f"Cho máy học từ dữ liệu quá khứ. Mô hình chỉ dùng trong phiên của bạn (tải lại trang là mất). "
+        f"Tối đa {MAX_TRAIN_TICKERS} mã mỗi lần, mỗi lúc chỉ một lượt huấn luyện trên toàn app."
     )
     defaults = settings.analysis.volatility_tickers or [settings.analysis.default_ticker]
     tickers_text = st.text_input(
-        "Tickers (comma-separated)",
+        "Mã cổ phiếu (cách nhau bằng dấu phẩy)",
         value=",".join(defaults[:5]) if defaults else "TCB.VN",
+        help=HELP_TICKERS + f" Nhiều mã sẽ được gộp để học một mô hình chung. Tối đa {MAX_TRAIN_TICKERS} mã.",
     )
-    direction = st.radio("Direction", ["increase", "decrease"], horizontal=True, index=0)
-    feature_set = st.selectbox("Feature set", ["full", "lite"], index=0)
-    include_volatility = st.checkbox("Include volatility features", value=True)
-    target_pct = st.slider("Target move (%)", min_value=1.0, max_value=5.0, value=settings.analysis.target_pct * 100, step=0.5) / 100
+    direction = st.radio(
+        "Hướng dự đoán", ["increase", "decrease"], horizontal=True, index=0,
+        help="increase = tìm ngày tăng mạnh, decrease = tìm ngày giảm mạnh.",
+    )
+    feature_set = st.selectbox(
+        "Bộ đặc trưng", ["full", "lite"], index=0,
+        help="full = khoảng 40 chỉ báo (RSI, MA, Bollinger, MACD, ADX, OBV, ATR…). lite = 6 chỉ báo cơ bản, nhanh hơn.",
+    )
+    include_volatility = st.checkbox(
+        "Thêm đặc trưng biến động", value=True,
+        help="Thêm các chỉ báo về biên độ dao động giá (chỉ có tác dụng với bộ full).",
+    )
+    target_pct = st.slider(
+        "Ngưỡng biến động (%)", min_value=1.0, max_value=5.0, value=settings.analysis.target_pct * 100, step=0.5,
+        help="Thế nào là 'mạnh': với 2%, một phiên là tăng mạnh khi giá đóng cửa cao hơn giá mở cửa trên 2%.",
+    ) / 100
 
-    if st.button("Train now", type="primary"):
+    if st.button("Bắt đầu huấn luyện", type="primary"):
         tickers = list(dict.fromkeys(t.strip().upper() for t in tickers_text.split(",") if t.strip()))
         if not tickers:
-            st.error("Please enter at least one ticker")
+            st.error("Hãy nhập ít nhất một mã.")
         elif len(tickers) > MAX_TRAIN_TICKERS:
             st.error(f"Tối đa {MAX_TRAIN_TICKERS} mã mỗi lần train (bạn nhập {len(tickers)} mã).")
         else:
@@ -436,9 +492,10 @@ def run_training(
             "top_features": top_features,
             "source": "session",
         }
-        st.success("Train xong. Trang Prediction sẽ dùng mô hình này trong phiên của bạn.")
+        st.success("Huấn luyện xong. Trang Dự đoán sẽ dùng mô hình này trong phiên của bạn.")
+        st.button(f"Mở trang {PAGES['predict']} →", on_click=go_to, args=(PAGES["predict"],))
     except Exception as exc:  # noqa: BLE001
-        st.error(f"Training failed: {exc}")
+        st.error(f"Huấn luyện thất bại: {exc}")
     finally:
         lock.release()
 
@@ -455,6 +512,7 @@ def render_training_summary(session_model: Dict[str, Any]) -> None:
     target = meta.get("target_pct", 0) * 100
 
     st.subheader("Tổng kết kết quả test")
+    st.caption("Chưa rõ các chỉ số? Xem mục 4 ở trang Giới thiệu.")
     render_model_info(session_model)
 
     if not ev:
@@ -474,11 +532,15 @@ def render_training_summary(session_model: Dict[str, Any]) -> None:
         # 2. Metrics
         st.markdown(f"**2. Chỉ số trên tập test** (lớp dương = ngày {label})")
         cols = st.columns(5)
-        cols[0].metric("Accuracy", _fmt_pct(ev["accuracy"]))
-        cols[1].metric("Precision", _fmt_pct(ev["precision"]))
-        cols[2].metric("Recall", _fmt_pct(ev["recall"]))
-        cols[3].metric("F1", f"{ev['f1']:.3f}")
-        cols[4].metric("ROC-AUC", "—" if ev["roc_auc"] is None else f"{ev['roc_auc']:.3f}")
+        cols[0].metric("Accuracy", _fmt_pct(ev["accuracy"]),
+                       help="Tỉ lệ phiên đoán đúng, tính cả ngày thường. Dễ cao giả tạo vì ngày mạnh rất hiếm.")
+        cols[1].metric("Precision", _fmt_pct(ev["precision"]),
+                       help=f"Trong những lần mô hình nói 'sẽ {label}', bao nhiêu % là đúng.")
+        cols[2].metric("Recall", _fmt_pct(ev["recall"]),
+                       help=f"Trong tất cả ngày thực sự {label}, mô hình bắt được bao nhiêu %.")
+        cols[3].metric("F1", f"{ev['f1']:.3f}", help="Điểm gộp Precision và Recall (0 = tệ, 1 = hoàn hảo).")
+        cols[4].metric("ROC-AUC", "—" if ev["roc_auc"] is None else f"{ev['roc_auc']:.3f}",
+                       help="Khả năng xếp hạng: 0.5 = không hơn tung đồng xu, càng gần 1 càng tốt.")
 
         # 3. Confusion matrix
         cm = ev["confusion_matrix"]
@@ -508,8 +570,8 @@ def render_training_summary(session_model: Dict[str, Any]) -> None:
     # 5. Top features
     top_features = session_model.get("top_features")
     if top_features is not None and not top_features.empty:
-        st.markdown("**5. Top đặc trưng quan trọng nhất**")
-        st.dataframe(top_features.reset_index(drop=True))
+        st.markdown("**5. Top đặc trưng quan trọng nhất** (tiền tố Lag_ = giá trị của phiên trước)")
+        show_table(top_features.reset_index(drop=True))
 
     # 6. Automatic comment
     if ev:
@@ -530,62 +592,60 @@ def render_training_summary(session_model: Dict[str, Any]) -> None:
             )
 
 
-def render_help_page():
-    st.header("Hướng dẫn nhanh")
+def render_howto_page():
+    st.header(PAGES["howto"])
+    st.caption("Các bước bấm và nhập. Muốn hiểu kết quả nghĩa là gì, xem trang Giới thiệu.")
     st.markdown(
     f"""
-**Cách dùng nhanh trong Streamlit**
+**Xếp hạng kỹ thuật:** chọn mã → bấm **Chạy xếp hạng**.
 
-- **Chạy app**: `streamlit run streamlit_app.py` (sau khi kích hoạt venv và cài `pip install -r requirements.txt`). Mở http://localhost:8501.
+**Biến động giá:** chọn mã → (tuỳ chọn) đổi **Từ ngày** → bấm **Phân tích biến động**.
 
-- **Train (tab Train)**: train mô hình **chỉ dùng trong phiên của bạn**, không ghi file (tải lại trang là mất).
-    - **Tickers**: danh sách mã, phân tách dấu phẩy (VD: `ACB.VN,TCB.VN`), tối đa {MAX_TRAIN_TICKERS} mã. Nhiều mã → một mô hình chung (batch).
-    - **Direction**: increase = ngày tăng mạnh, decrease = ngày giảm mạnh.
-    - **Feature set**: **full** (đầy đủ chỉ báo) hoặc **lite** (tối giản, nhanh hơn).
-    - **Target move (%)**: một phiên được tính là "mạnh" khi giá đóng cửa chênh giá mở cửa quá ngưỡng này.
-    - Đánh giá: train trên 80% dữ liệu cũ, test trên 20% mới nhất; sau đó mô hình được train lại trên toàn bộ dữ liệu. Bảng tổng kết hiện ngay sau khi train.
-    - Mỗi lúc chỉ một lượt train trên toàn app; nếu đang có người train, hãy thử lại sau.
-    - Muốn lưu mô hình ra file: dùng CLI `python main.py train`.
+**Khối lượng:** chọn mã → (tuỳ chọn) đổi **Từ ngày** và **Số phiên gần nhất** → bấm **Phân tích khối lượng**.
 
-- **Prediction (tab Prediction)**: dùng mô hình train gần nhất trong phiên (hoặc file trong `models/` nếu chạy trên máy có sẵn file).
-    - Hướng, bộ đặc trưng và ngưỡng lấy theo mô hình, hiển thị trong mục "Mô hình đang dùng".
-    - Kết quả là xác suất cho **phiên giao dịch kế tiếp** sau ngày dữ liệu mới nhất (cột `Data_Through`).
-    - **Show volatility analysis**: bật để xem thêm biến động, rủi ro và gợi ý.
+**Huấn luyện mô hình:**
+1. Nhập mã, cách nhau bằng dấu phẩy (ví dụ `ACB.VN,TCB.VN`), tối đa {MAX_TRAIN_TICKERS} mã.
+2. Chọn **Hướng dự đoán**, **Bộ đặc trưng**, **Ngưỡng biến động**.
+3. Bấm **Bắt đầu huấn luyện**, chờ 1–3 phút. Nếu báo đang có người khác huấn luyện, chờ ít phút rồi bấm lại.
+4. Đọc bảng tổng kết hiện bên dưới.
 
-- **Factor ranking**: xếp hạng kỹ thuật, không dùng ML.
-- **Volatility**: biên độ giá theo tháng/năm.
-- **Volume**: khối lượng gần đây (spike/low, ratios, xu hướng).
+**Dự đoán:**
+1. Cần huấn luyện mô hình trước (trong cùng phiên, không tải lại trang).
+2. Chọn mã cần dự đoán → bấm **Chạy dự đoán**.
 
-Dữ liệu thị trường được lưu đệm 1 giờ.
+**Chạy trên máy:** `pip install -r requirements.txt` rồi `streamlit run streamlit_app.py`, mở http://localhost:8501.
+Muốn lưu mô hình ra file: `python main.py train --tickers ACB.VN,TCB.VN`.
         """
     )
 
 
 def main():
     st.title("Stock Analysis Dashboard")
-    st.caption("ML models and technical factors for Vietnamese tickers")
+    st.caption("Phân tích kỹ thuật và dự đoán bằng máy học cho cổ phiếu Việt Nam. Mới vào? Xem trang Giới thiệu.")
 
     with st.sidebar:
-        st.subheader("Settings")
-        page = st.radio("Page", ["Train", "Prediction", "Factor ranking", "Volatility", "Volume", "Help"], index=0)
+        st.subheader("Trang")
+        page = st.radio("Trang", list(PAGES.values()), key=PAGE_KEY, label_visibility="collapsed")
     try:
         settings = load_settings()
     except Exception as exc:  # noqa: BLE001
-        st.error(f"Failed to load config: {exc}")
+        st.error(f"Không đọc được cấu hình: {exc}")
         return
 
-    if page == "Train":
+    if page == PAGES["intro"]:
+        render_intro_page(PAGES, go_to)
+    elif page == PAGES["train"]:
         render_train_page(settings)
-    elif page == "Prediction":
+    elif page == PAGES["predict"]:
         render_prediction_page(settings)
-    elif page == "Factor ranking":
+    elif page == PAGES["factor"]:
         render_factor_page(settings)
-    elif page == "Volatility":
+    elif page == PAGES["volatility"]:
         render_volatility_page(settings)
-    elif page == "Volume":
+    elif page == PAGES["volume"]:
         render_volume_page(settings)
     else:
-        render_help_page()
+        render_howto_page()
 
 
 if __name__ == "__main__":
