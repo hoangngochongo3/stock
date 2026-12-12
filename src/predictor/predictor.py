@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 class PredictionResult:
     """Complete prediction result with ML and volatility analysis."""
     ticker: str
-    last_date: datetime
+    last_date: datetime  # latest session in the data; prediction is for the next one
     ml_probability: float
     ml_signal: str  # "HIGH", "NEUTRAL", "LOW"
     direction: str
@@ -50,6 +50,16 @@ class StockPredictor:
         self.data_fetcher = data_fetcher
         self.feature_engineer = feature_engineer
         self.model_trainer = model_trainer
+        # Metadata of the last model trained by train_and_save / train_batch.
+        self.last_metadata: Dict[str, Any] = {}
+
+    @staticmethod
+    def _positive_proba(model: RandomForestClassifier, row: pd.DataFrame) -> float:
+        """Probability of class 1, also when the model only ever saw one class."""
+        classes = list(model.classes_)
+        if 1 not in classes:
+            return 0.0
+        return float(model.predict_proba(row)[0][classes.index(1)])
 
     def create_target(
         self, df: pd.DataFrame, target_pct: float = 0.03, direction: str = "increase"
@@ -93,7 +103,9 @@ class StockPredictor:
             include_volatility: Whether to include volatility analysis
 
         Returns:
-            Tuple of (last_date, prediction_probability, input_features)
+            Tuple of (last_date, prediction_probability, input_features).
+            ``last_date`` is the latest session in the data; the probability is for
+            the session that follows it.
         """
         logger.info(f"Making prediction for {ticker}...")
 
@@ -103,20 +115,14 @@ class StockPredictor:
         # Create features
         df = self.feature_engineer.create_features(df)
 
-        # Get last row for prediction
         if len(df) == 0:
             raise ValueError("No data available after feature engineering")
 
-        last_row = df.iloc[[-1]][feature_columns]
+        # Features of the latest session -> probability for the NEXT session.
+        last_row = self.feature_engineer.next_session_features(df, feature_columns)
         last_date = df.iloc[-1]["Date"]
 
-        # Validate all features are present
-        missing_features = [col for col in feature_columns if col not in last_row.columns]
-        if missing_features:
-            raise ValueError(f"Missing features: {missing_features}")
-
-        # Make prediction
-        prediction_prob = model.predict_proba(last_row)[0][1]
+        prediction_prob = self._positive_proba(model, last_row)
 
         logger.info(f"Prediction completed. Probability: {prediction_prob:.4f}")
 
@@ -157,18 +163,12 @@ class StockPredictor:
         # Get volatility summary
         volatility_summary = self.feature_engineer.get_volatility_summary(df)
 
-        # Get last row for prediction
-        last_row = df.iloc[[-1]][feature_columns]
+        # Features of the latest session -> probability for the NEXT session.
+        last_row = self.feature_engineer.next_session_features(df, feature_columns)
         last_date = df.iloc[-1]["Date"]
         current_price = df.iloc[-1]["Close"]
 
-        # Validate all features are present
-        missing_features = [col for col in feature_columns if col not in last_row.columns]
-        if missing_features:
-            raise ValueError(f"Missing features: {missing_features}")
-
-        # Make ML prediction
-        prediction_prob = model.predict_proba(last_row)[0][1]
+        prediction_prob = self._positive_proba(model, last_row)
 
         # Determine ML signal
         if prediction_prob > 0.6:
@@ -338,7 +338,7 @@ class StockPredictor:
         self,
         ticker: str,
         target_pct: float,
-        model_path: Path,
+        model_path: Optional[Path],
         direction: str = "increase",
         evaluate: bool = True,
     ) -> Tuple[RandomForestClassifier, pd.DataFrame, List[str]]:
@@ -348,8 +348,8 @@ class StockPredictor:
         Args:
             ticker: Stock ticker symbol
             target_pct: Target percentage threshold
-            model_path: Path to save model
-            evaluate: Whether to evaluate model
+            model_path: Path to save model; None keeps it in memory only
+            evaluate: Whether to evaluate model (time-based split)
 
         Returns:
             Tuple of (model, top_features_df, feature_columns)
@@ -379,8 +379,12 @@ class StockPredictor:
             "n_features": len(feature_columns) if feature_columns is not None else 0,
             "distribution": target_counts,
             "feature_set": self.feature_engineer.feature_set,
+            "include_volatility": self.feature_engineer.include_volatility,
+            "evaluation": self.model_trainer.evaluation,
         }
-        self.model_trainer.save_model(model_path, metadata)
+        self.last_metadata = metadata
+        if model_path is not None:
+            self.model_trainer.save_model(model_path, metadata)
 
         return model, top_features, feature_columns or []
 
@@ -388,7 +392,7 @@ class StockPredictor:
         self,
         tickers: List[str],
         target_pct: float,
-        model_path: Path,
+        model_path: Optional[Path],
         direction: str = "increase",
         evaluate: bool = True,
     ) -> Tuple[RandomForestClassifier, pd.DataFrame, List[str]]:
@@ -398,8 +402,8 @@ class StockPredictor:
         Args:
             tickers: List of stock ticker symbols
             target_pct: Target percentage threshold
-            model_path: Path to save model
-            evaluate: Whether to evaluate model
+            model_path: Path to save model; None keeps it in memory only
+            evaluate: Whether to evaluate model (time-based split)
 
         Returns:
             Tuple of (model, top_features_df, feature_columns)
@@ -475,7 +479,11 @@ class StockPredictor:
             "distribution": target_counts,
             "batch": True,
             "feature_set": self.feature_engineer.feature_set,
+            "include_volatility": self.feature_engineer.include_volatility,
+            "evaluation": self.model_trainer.evaluation,
         }
-        self.model_trainer.save_model(model_path, metadata)
+        self.last_metadata = metadata
+        if model_path is not None:
+            self.model_trainer.save_model(model_path, metadata)
 
         return model, top_features, feature_columns or []

@@ -244,6 +244,44 @@ class FeatureEngineer:
 
         return df
 
+    def next_session_features(
+        self, df: pd.DataFrame, feature_columns: List[str]
+    ) -> pd.DataFrame:
+        """
+        Build the model input for the session AFTER the last row of ``df``.
+
+        A training row for day T holds ``Lag_<x>`` = value of ``<x>`` on day T-1 and
+        is labelled with what happened on day T. To predict day T+1, the ``Lag_``
+        columns must therefore hold the values of day T itself (the last row), not
+        the already-lagged values stored in that row, which describe day T-1.
+
+        Args:
+            df: Output of ``create_features`` (or ``create_features_lite``)
+            feature_columns: Feature names the model was trained on
+
+        Returns:
+            One-row DataFrame with ``feature_columns``, indexed like the last row.
+        """
+        if df.empty:
+            raise ValueError("No data available after feature engineering")
+
+        last = df.iloc[-1]
+        values = {}
+        missing = []
+        for col in feature_columns:
+            if col == "Lag_Low_Vol":
+                values[col] = int(
+                    last["Volume"] < self.vol_low_threshold * last["Vol_SMA20"]
+                )
+            elif col.startswith("Lag_") and col[len("Lag_"):] in df.columns:
+                values[col] = last[col[len("Lag_"):]]
+            else:
+                missing.append(col)
+        if missing:
+            raise ValueError(f"Missing features: {missing}")
+
+        return pd.DataFrame([values], columns=feature_columns, index=[df.index[-1]])
+
     def _create_volatility_features(self, df: pd.DataFrame) -> pd.DataFrame:
         """
         Create volatility-based features from price range analysis.

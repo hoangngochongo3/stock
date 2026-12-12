@@ -80,3 +80,10 @@ coverage.xml
 .env
 .env.local
 .env.*.local
+
+# Not part of the Streamlit app repo
+src/dashboard_api/
+API_RUN_AND_TEST_GUIDE.txt
+ngrok.exe
+*.exe
+.claude/
